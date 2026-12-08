@@ -1,6 +1,12 @@
 /**
  * 端到端验证账号池：本地起 Proxy（SQLite），种入两个真实 Copilot 账号，
- * 建池 → 发真实请求 → 验证会话粘性、分散、缓存命中、故障转移。
+ * 建池（sticky-affinity）→ 发真实请求 → 验证 1:1 回归、会话粘性、分散、统计归因、故障转移。
+ *
+ * 账号从仓库根目录的 seed-accounts.json 读（至少两个），格式：
+ *   [{ "identity": "...", "sso_user": "...", "gh_login": "...", "copilot_oauth_token": "gho_..." }]
+ * 这个文件含明文 token，已在 .gitignore 里，不要提交，跑完删掉。
+ *
+ * 用法（在仓库根目录）：npx tsx tests/e2e-pool.mts
  */
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -13,10 +19,10 @@ process.env.IDENTITY_HEADER_REQUIRED = 'true';
 process.env.API_KEY = 'e2e-inbound-key';
 
 const { INTERNAL_AUTH_HEADER } = await import('@ghcp/shared');
-const { buildApp } = await import('./src/proxy/src/server.js');
-const { initializeStorage, getStorage } = await import('./src/proxy/src/db/connection.js');
+const { buildApp } = await import('../src/proxy/src/server.js');
+const { initializeStorage, getStorage } = await import('../src/proxy/src/db/connection.js');
 
-const seed = JSON.parse(readFileSync('./seed-accounts.json', 'utf8')) as Array<{
+const seed = JSON.parse(readFileSync(new URL('../seed-accounts.json', import.meta.url), 'utf8')) as Array<{
   identity: string; sso_user: string; gh_login: string; copilot_oauth_token: string;
 }>;
 
@@ -83,7 +89,8 @@ try {
 
   const created = await adminApi('/pools', {
     method: 'POST',
-    body: JSON.stringify({ poolId: POOL, sessionTtlSeconds: 600, cooldownSeconds: 60 }),
+    // 第 2、3、5 组要读会话绑定，只有 sticky-affinity 会写；默认策略 least-loaded 不写
+    body: JSON.stringify({ poolId: POOL, strategy: 'sticky-affinity', sessionTtlSeconds: 600, cooldownSeconds: 60 }),
   });
   line(`  建池 ${POOL}  HTTP ${created.status}`);
   for (const a of seed) {
@@ -94,10 +101,11 @@ try {
   // ── 1. 1:1 模式未受影响 ─────────────────────────────
   line();
   line('══════ 1. 回归：1:1 模式仍然正常 ══════');
-  const direct = await chat('Demo01', 'You are a test bot.', '回复OK');
-  check('直接用 Demo01（非池）能正常调用', direct.status === 200, `HTTP ${direct.status}`);
-  const stats1 = await storage.listRequestStats('Demo01', 5);
-  check('统计记在 Demo01 名下且 pool_id 为空', stats1.length > 0 && !(stats1[0] as any).poolId);
+  const DIRECT = seed[0]!.identity;
+  const direct = await chat(DIRECT, 'You are a test bot.', '回复OK');
+  check(`直接用 ${DIRECT}（非池）能正常调用`, direct.status === 200, `HTTP ${direct.status}`);
+  const stats1 = await storage.listRequestStats(DIRECT, 5);
+  check(`统计记在 ${DIRECT} 名下且 pool_id 为空`, stats1.length > 0 && !(stats1[0] as any).poolId);
 
   // ── 2. 会话粘性 ───────────────────────────────────
   line();
@@ -107,12 +115,13 @@ try {
   for (let i = 0; i < 4; i++) {
     const r = await chat(POOL, SYS, `第 ${i + 1} 轮，回复OK`, 'session-A');
     if (r.status !== 200) { check(`第 ${i + 1} 轮请求`, false, `HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 120)}`); break; }
-    const affinity = await storage.getSessionAffinity(POOL, (await import('./src/proxy/src/pool/sessionKey.js'))
+    const affinity = await storage.getSessionAffinity(POOL, (await import('../src/proxy/src/pool/sessionKey.js'))
       .deriveSessionKey({ headers: { 'x-session-id': 'session-A' } } as any, undefined).key);
     used.push(affinity?.identity ?? '?');
   }
   check('4 轮请求全部成功', used.length === 4, `实际 ${used.length} 轮`);
-  check('4 轮落在同一账号', new Set(used).size === 1, `账号序列: ${used.join(' → ')}`);
+  // 读不到会话绑定时记成 '?'，不能算「同一账号」
+  check('4 轮落在同一账号', !used.includes('?') && new Set(used).size === 1, `账号序列: ${used.join(' → ')}`);
 
   // ── 3. 不同会话分散 ───────────────────────────────
   line();
@@ -122,7 +131,7 @@ try {
     const sid = `session-spread-${i}`;
     const r = await chat(POOL, `System prompt variant ${i}`, '回复OK', sid);
     if (r.status !== 200) continue;
-    const key = (await import('./src/proxy/src/pool/sessionKey.js'))
+    const key = (await import('../src/proxy/src/pool/sessionKey.js'))
       .deriveSessionKey({ headers: { 'x-session-id': sid } } as any, undefined).key;
     const aff = await storage.getSessionAffinity(POOL, key);
     if (aff) spread.set(sid, aff.identity);
@@ -145,7 +154,7 @@ try {
   // ── 5. 故障转移 ──────────────────────────────────
   line();
   line('══════ 5. 故障转移：账号冷却后自动改绑 ══════');
-  const beforeKey = (await import('./src/proxy/src/pool/sessionKey.js'))
+  const beforeKey = (await import('../src/proxy/src/pool/sessionKey.js'))
     .deriveSessionKey({ headers: { 'x-session-id': 'session-A' } } as any, undefined).key;
   const boundBefore = (await storage.getSessionAffinity(POOL, beforeKey))!.identity;
   await storage.markMemberFailure(POOL, boundBefore, 1, 300, true);

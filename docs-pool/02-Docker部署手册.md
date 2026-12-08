@@ -10,7 +10,7 @@
 ## 1. 这套系统做什么
 
 把若干个 GitHub Copilot 账号组成一个池，对外只暴露一个统一的 API 端点。
-使用方拿一把 key 就能用，请求由系统自动分摊到池中各账号；某个账号被限流会自动跳过，请求不中断。
+使用方拿一把 key 就能用，请求由系统自动分摊到池中各账号。转发前的预检发现某个账号被限流时，会把它暂时冷却、不再选它，冷却期满自动恢复；正式请求遇到的错误（包括限流 429）原样返回给使用方，同一个请求不会换账号重试。
 
 ```
 使用方（Claude Code / 自研应用）
@@ -56,10 +56,10 @@ api.githubcopilot.com
 |---|---|
 | 操作系统 | 任何能跑 Docker 的 Linux |
 | Docker | Engine ≥ 24，含 Compose v2（`docker compose version` 能输出） |
-| CPU / 内存 | 2 核 4 GB 起步；池内账号多、并发高时按需增加 |
-| 磁盘 | 40 GB（镜像约 3 GB，其余为数据与日志） |
+| CPU / 内存 | 最低 2 核 4 GB；《部署操作手册》按 Standard_D2s_v5（2 核 8 GB）写，留足余量（login 镜像含 Playwright 和 Chromium）。池内账号多、并发高时按需增加 |
+| 磁盘 | 最低 40 GB；《部署操作手册》按 64 GB 写，留足余量 |
 | 对外端口 | 80、443 |
-| 出网 | 需能访问 `api.githubcopilot.com`、`api.github.com`；构建镜像时还需 Docker Hub、`ghcr.io`、`registry.npmjs.org` |
+| 出网 | 需能访问 `api.githubcopilot.com`（Proxy 直接用 `gho_` token 调它）；Login 服务走 Device Flow 授权时访问 `github.com`；只有走「完整自动化」路线时，SSO 服务管 Copilot 席位、AI Credits、SCIM 才访问 `api.github.com`。构建镜像时还需 Docker Hub、`ghcr.io`、`registry.npmjs.org` |
 | 域名 | 一个解析到本机的域名，用于 Caddy 自动签发证书 |
 | Copilot 账号 | 至少 2 个可用的 OAuth token（`gho_...`）。1 个也能跑，但池化没有意义 |
 
@@ -91,8 +91,9 @@ openssl rand -base64 32 | tr -d '/+=' | cut -c1-43
 | `LITELLM_MASTER_KEY` | LiteLLM 管理密钥，用于签发虚拟 key、查消费。以 `sk-` 开头 |
 | `LITELLM_DB_PASSWORD` | LiteLLM 的 PostgreSQL 密码 |
 | `LITELLM_UI_USERNAME` / `LITELLM_UI_PASSWORD` | 管理后台登录凭据。不设则回落为 `admin` + master key |
+| `SSO_DEFAULT_USER_PASSWORD` | 新建 SSO 用户时没给密码，就用它当初始密码；不设的话初始密码等于用户名。同样用随机值 |
 
-`.env` 里 SSO / SCIM 相关的几项在「导入已有 token」模式下仅用于让容器正常启动，
+`.env` 里其余 SSO / SCIM 相关的几项在「导入已有 token」模式下仅用于让容器正常启动，
 保持 `.env.example` 中的占位值即可。
 
 生成 SSO 所需的自签证书：
@@ -118,8 +119,14 @@ docker compose \
 首次构建约 15–25 分钟。完成后应有 8 个容器：
 
 ```bash
-docker compose ps
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml \
+  ps
 ```
+
+后面所有 `docker compose` 命令都在仓库根目录执行，并带上同样的三个 `-f`。只写 `docker compose <命令>` 时只会读到 `docker-compose.yml`，`litellm`、`litellm-db`、`litellm-redis`、`caddy` 这几个服务找不到。
 
 | 容器 | 作用 |
 |---|---|
@@ -148,7 +155,11 @@ bash scripts/validate-health.sh
   ✅ login      200
   ✅ console    200
   ✅ litellm    200
+
+  全部通过。
 ```
+
+有失败项时，那一项显示 ❌，最后打印「N 项失败。排查建议：」和几条排查建议；脚本的退出码等于失败项数。
 
 再确认 TLS 已签发：
 
@@ -200,11 +211,15 @@ acme-02,gho_yyyyyyyyyyyyyyyyyyyy
 ## 7. 发放给使用方
 
 ```bash
-./deploy/create-key.sh <租户名> team-pool 100 60 200000
-#                       租户  池名  预算$ rpm  tpm
+./deploy/create-key.sh <租户名> team-pool 100 60 200000 claude-opus-5
+#                       租户  池名  预算$ rpm  tpm   模型白名单
 ```
 
 输出的 `sk-...` 就是交给使用方的凭据，**只显示一次**。
+
+- 第 6 个参数是模型白名单，多个模型用英文逗号分隔。不填时这把 key 能用网关上的全部模型，包括 LiteLLM 算不出价的模型：这些模型按 0 美元记账，预算管不住，脚本会打印警告。
+- 预算每 30 天重置，并发上限固定 5，key 90 天后过期；要续期，用 LiteLLM 的 `/key/update` 带上 `duration`。
+- 预算、rpm、tpm 超过 `litellm/config.yaml` 里的上限（500 美元、600、1000000）时，LiteLLM 返回 400，key 建不出来。
 
 使用方调用方式：
 
@@ -235,16 +250,19 @@ LiteLLM 管理后台在 `https://api.<域名>/ui/`，用 `.env` 里设置的
 
 ```bash
 # 看状态
-docker compose ps
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml ps
 
 # 看日志
-docker compose logs proxy --tail 100 -f
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml logs proxy --tail 100 -f
 
 # 加账号（热操作，无需重启）
 ./deploy/provision.sh team-pool 新账号清单.txt
 
 # 重启单个服务
-docker compose restart proxy
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml restart proxy
 ```
 
 ### 备份
@@ -257,7 +275,8 @@ docker run --rm \
   -v "$PWD":/backup alpine \
   tar czf /backup/proxy-data-$(date +%F).tar.gz -C /data .
 
-docker compose exec -T litellm-db \
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml exec -T litellm-db \
   pg_dump -U litellm litellm | gzip > litellm-$(date +%F).sql.gz
 ```
 
@@ -300,7 +319,7 @@ docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
 | 现象 | 常见原因 | 处理 |
 |---|---|---|
 | SSO 容器反复重启 | 缺自签证书 | 跑 `bash scripts/gen-certs.sh` 后重启 |
-| Proxy 起不来 | 依赖的 SSO 未就绪 | 先看 `docker compose logs sso` |
+| Proxy 起不来 | 依赖的 SSO 未就绪 | 先看 sso 的日志（命令见下面的诊断命令） |
 | 导入账号提示找不到用户 | 未先创建 SSO 用户 | 用 `provision.sh` 而非手工调接口 |
 | 调用返回 401 | key 缺失或错误 | 检查 `x-api-key` |
 | 调用返回 403 | 用了 master key 发推理请求 | master key 仅用于管理，推理须用虚拟 key |
@@ -310,9 +329,14 @@ docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
 诊断命令：
 
 ```bash
-docker compose ps                      # 容器状态
-docker compose logs <服务> --tail 100  # 服务日志
-bash scripts/validate-health.sh        # 五项健康检查
+# 容器状态
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml ps
+# 服务日志
+docker compose -f docker-compose.yml -f docker-compose.litellm.yml \
+  -f deploy/docker-compose.caddy.yml logs <服务> --tail 100
+# 五项健康检查
+bash scripts/validate-health.sh
 ```
 
 ---

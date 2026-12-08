@@ -548,7 +548,7 @@ TLS 处理见 `connection.ts:42` `createMysqlStorage()`：`required` → `ssl = 
 - `proxy_identity_initializations` 的租约靠 `lease_expires_at <= now` 的**惰性过期**（下一个抢占者顺手接管），而不是清理任务。
 - 错误诊断文件轮转在写入时触发（`src/proxy/src/diagnostics/errorDiagnosticsStore.ts:50` `await this.rotate(directory)`）。
 
-⚠️ `REQUEST_STATS_PER_ACCOUNT_LIMIT` 默认值是 `2`——即**每个账号默认只保留 2 条请求统计**。这个默认值极小，生产环境几乎肯定要调大。
+⚠️ `REQUEST_STATS_PER_ACCOUNT_LIMIT` 默认值是 `2`——即**每个账号默认只保留 2 条请求统计**。这个默认值极小，生产环境几乎肯定要调大。仓库根目录的 `docker-compose.yml` 在不设时传 `200`（`.env.example` 也写 200），所以只有不经 Compose 直接运行 Proxy 时才会落到 2。
 
 ### 6.4 外部系统
 
@@ -591,7 +591,7 @@ Proxy 配置项全貌（`ProxyConfig` 接口，`config.ts:3-30`）分五组：�
 | `IDENTITY_INIT_LEASE_SECONDS` | `900`（15 分钟） | `config.ts:39` |
 | `IDENTITY_HEADER` | `X-User-Identity` | `config.ts:41` |
 | `IDENTITY_HEADER_REQUIRED` | `true` | `config.ts:42` |
-| `REQUEST_STATS_PER_ACCOUNT_LIMIT` | **`2`** | `config.ts:50`，见 §6.3 警告 |
+| `REQUEST_STATS_PER_ACCOUNT_LIMIT` | **`2`**（根目录 `docker-compose.yml` 不设时传 `200`） | `config.ts:50`，见 §6.3 警告 |
 | `ENTERPRISE_SHORTCODE` | `octo` | `config.ts:49` |
 | `SESSION_SECRET`（Console） | **`dev-secret-change-me`** | `src/console/src/server/config.ts`，生产必须覆盖 |
 

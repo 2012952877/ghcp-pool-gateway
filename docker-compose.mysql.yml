@@ -1,6 +1,10 @@
+# 本地验证 MySQL 驱动用（npm run mysql:test:up）。
+# 默认口令只适合本机测试；端口和其他内部服务一样只绑 BIND_ADDR（默认 127.0.0.1）。
+# 用在任何别人能连到的环境前，先在 .env 里设 MYSQL_PASSWORD 和 MYSQL_ROOT_PASSWORD。
 services:
   mysql:
     image: mysql:8.4
+    restart: unless-stopped
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-ghcp_proxy}
       MYSQL_USER: ${MYSQL_USER:-ghcp_proxy}
@@ -10,7 +14,7 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
     ports:
-      - "${MYSQL_PORT:-3306}:3306"
+      - "${BIND_ADDR:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:

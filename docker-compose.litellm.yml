@@ -8,8 +8,8 @@
 # 分工：LiteLLM 认证与限额，Proxy 负责账号池调度。两者职责分离，
 # Proxy 作为内部服务只接受来自 LiteLLM 的调用。
 #
-# 用法：
-#   docker compose -f docker-compose.yml -f docker-compose.litellm.yml -f docker-compose.caddy.yml up -d
+# 用法（在仓库根目录执行）：
+#   docker compose -f docker-compose.yml -f docker-compose.litellm.yml -f deploy/docker-compose.caddy.yml up -d
 
 services:
   litellm-db:
