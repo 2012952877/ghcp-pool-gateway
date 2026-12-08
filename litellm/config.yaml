@@ -32,14 +32,6 @@ general_settings:
   coordination_redis:
     host: os.environ/REDIS_HOST
     port: os.environ/REDIS_PORT
-  # 建 key 时能填的上限（护栏，不是运行时限流）
-  upperbound_key_generate_params:
-    duration: 90d
-    max_budget: 500
-    budget_duration: 30d
-    max_parallel_requests: 20
-    rpm_limit: 600
-    tpm_limit: 1000000
 
 router_settings:
   routing_strategy: simple-shuffle
@@ -57,3 +49,18 @@ litellm_settings:
   set_verbose: false
   json_logs: true
   drop_params: false
+  # 建 key、改 key 时能填的上限（护栏，不是运行时限流）。
+  # 必须写在 litellm_settings 下：LiteLLM 只从这里读它，写在 general_settings 下不生效。
+  # 生效后：
+  #   - /key/generate、/key/update 填的值超过上限，返回 400，用 master key 调也一样；
+  #   - 建 key 时没填的字段按上限值补上：不填 duration 就是 90 天后过期，不填 max_budget 就是 500 美元
+  #     （/key/update 只检查填了的字段，不补）。
+  # 所以这里不写 budget_duration：写了，每把没填它的 key 都会被补上这个重置周期，
+  # 就发不出「总额封顶、永不重置」的 key。要按月重置的 key，发 key 时自己填 budget_duration。
+  # Dockerfile 把本文件 COPY 进镜像，改完要重新 build litellm 镜像，只 restart 不生效。
+  upperbound_key_generate_params:
+    duration: 90d
+    max_budget: 500
+    max_parallel_requests: 20
+    rpm_limit: 600
+    tpm_limit: 1000000

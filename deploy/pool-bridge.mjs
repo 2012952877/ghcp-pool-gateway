@@ -1,21 +1,34 @@
 /**
- * 本地桥接：绕开 VPN 的 Fake-IP DNS。
+ * 本地桥接（仅调试用）：本机解析不到网关真实 IP 时用，
+ * 例如本机代理软件开了 Fake-IP 一类的 DNS 改写，把域名解析成了假地址。
  *
- * 原理：浏览器访问 127.0.0.1:1xxxx，本进程直连真实公网 IP，
+ * 原理：浏览器访问 127.0.0.1:1xxxx，本进程直连网关的公网 IP，
  * 并用正确的 SNI/Host 去和 Caddy 握手 —— DNS 完全不参与。
  *
- * 用法：node pool-bridge.mjs
+ * 用法：
+ *   PUBLIC_IP=<公网IP> node deploy/pool-bridge.mjs
+ *   PUBLIC_IP=<公网IP> PUBLIC_HOST=<你的域名> node deploy/pool-bridge.mjs
+ *
+ *   PUBLIC_IP    必填，网关 VM 的公网 IP
+ *   PUBLIC_HOST  选填，和 .env 里的 PUBLIC_HOST 一致；不填时按 <公网IP>.nip.io
+ *
  *   Console → http://127.0.0.1:18090
  *   API     → http://127.0.0.1:18091
  */
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 
-const REAL_IP = '20.78.139.35';
+const REAL_IP = (process.env.PUBLIC_IP ?? '').trim();
+if (!net.isIP(REAL_IP)) {
+  console.error('请先设置环境变量 PUBLIC_IP=<网关公网IP>（可选 PUBLIC_HOST=<你的域名>，不设时按 <公网IP>.nip.io）。');
+  process.exit(1);
+}
+const PUBLIC_HOST = (process.env.PUBLIC_HOST ?? '').trim() || `${REAL_IP}.nip.io`;
 
 const ROUTES = [
-  { port: 18090, host: `console.${REAL_IP}.nip.io`, label: 'Console 管理界面' },
-  { port: 18091, host: `api.${REAL_IP}.nip.io`, label: 'API 端点' },
+  { port: 18090, host: `console.${PUBLIC_HOST}`, label: 'Console 管理界面' },
+  { port: 18091, host: `api.${PUBLIC_HOST}`, label: 'API 端点' },
 ];
 
 for (const route of ROUTES) {
@@ -66,4 +79,4 @@ for (const route of ROUTES) {
     });
 }
 
-console.log('本地桥接已启动（绕过 VPN Fake-IP DNS）。按 Ctrl+C 停止。\n');
+console.log(`本地桥接已启动（不查 DNS，直连 ${REAL_IP}）。按 Ctrl+C 停止。\n`);

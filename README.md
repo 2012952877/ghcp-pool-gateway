@@ -12,7 +12,7 @@
 |---|---|
 | 单个 Copilot 账号额度不够 | 多账号组池，额度累加 |
 | 单个账号并发/限流撑不住 | 按负载分摊到池内多个账号 |
-| 账号被限流导致服务中断 | 自动冷却 + 切换到其他成员，请求不中断 |
+| 账号被限流导致服务中断 | 多个成员分摊流量；转发前预检遇到限流的成员先冷却、暂不选它，期满自动恢复（细节和限制见下文「故障转移」） |
 | 多个租户共用，需要隔离与计费 | LiteLLM 虚拟 key，身份不可伪造，per-key 限流与记账 |
 
 ---
@@ -29,7 +29,7 @@ Caddy :443                自动 TLS + 按域名分流
   ▼
 LiteLLM :4000             虚拟 key、身份注入、per-key 限流与计费
   ├─ PostgreSQL           虚拟 key 与消费记录
-  └─ Redis                协调与响应缓存
+  └─ Redis                多副本协调（不做响应缓存）
   │  强制注入 X-User-Identity = 该 key 的 metadata.trusted_user_id
   ▼
 GHCP Proxy :3000          ★ 账号池在这一层
@@ -60,7 +60,8 @@ api.githubcopilot.com
 
 - **选择算法**：Rendezvous（HRW）哈希，支持权重。增删账号时只重映射受影响的那部分。
 - **会话 key**：`X-Session-Id` 头 > 请求体 `metadata.user_id` > system+首条 user message 前缀哈希 > 固定兜底。
-- **故障转移**：上游 429/402 立即冷却；其余错误累计到阈值才冷却；冷却期满自动恢复。
+- **故障转移**：转发前先查所选成员的模型列表（按成员缓存 1 小时），这一步遇到上游 429/402 立即冷却该成员，其余错误累计到阈值才冷却，冷却期满自动恢复。正式请求的错误（包括 429）原样返回给客户端，不冷却成员，也不在同一个请求里换成员重试。全员冷却时返回 502。
+- **已知限制**：池模式下正式请求遇到上游 401，失效的成员不会被标成 `expired`；账号状态不是 `valid` 的成员仍会被选中，落到它的请求返回 503，`least-loaded` 下它会一直被优先选中，要把它移出池（Console 账号池页成员行的「移出」），或调 `POST /api/pools/<池名>/members` 把它的 `state` 设成 `disabled`。全员冷却的 502 不带 `Retry-After`。
 - **统计归因**：`identity` 记实际成员账号，`pool_id` 记对外池名，两者都可查。
 
 ---
@@ -87,10 +88,11 @@ api.githubcopilot.com
 cp .env.example .env
 # 编辑 .env，填入 PUBLIC_HOST 与各项密钥
 
+# 在仓库根目录执行
 docker compose \
   -f docker-compose.yml \
   -f docker-compose.litellm.yml \
-  -f docker-compose.caddy.yml \
+  -f deploy/docker-compose.caddy.yml \
   up -d --build
 ```
 
@@ -116,7 +118,7 @@ docs/            上游原始文档
 
 ```bash
 npm --workspace @ghcp/proxy run test      # 单元 + API 测试
-node tests/selector-check.cjs             # 选择算法四条性质
+node tests/selector-check.cjs             # 选择算法四条性质，不达标时退出码为 1
 ```
 
 > 已知：`persists JSON, SSE, plain-text...` 这一条在**上游原始代码里就是失败的**，

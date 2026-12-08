@@ -30,7 +30,7 @@
 
 **两条使用前提，先说清楚：**
 
-1. **仓库路径**：本文按整理后的结构写（`deploy/provision.sh`、`tests/…`）。当前工作副本里这些脚本还散在**仓库根目录**（`provision.sh`、`selector-check.cjs`` 等）。执行前先 `ls` 确认实际位置。
+1. **仓库路径**：本文按仓库的目录结构写（`deploy/provision.sh`、`tests/…`），路径都相对于仓库根目录（VM 上是 `/opt/ghcp-pool`）。
 2. **界面语言是混的**：左侧导航和大部分页面是英文，只有 Account Pools 页（本次新增）是中文。这不是 bug，是改造时只汉化了新页面。
 
 ---
@@ -87,9 +87,9 @@ curl -sI https://console.<PUBLIC_HOST>/ # 期望：200 或 302
 https://console.<PUBLIC_HOST>/
 ```
 
-`<PUBLIC_HOST>` 取值：部署时写进 `.env.pool` 的 `PUBLIC_HOST`，形如 `20.78.139.35.nip.io`（VM 公网 IP + `.nip.io`），或客户自有域名。可以在 VM 上 `grep PUBLIC_HOST /opt/ghcp-pool/.env` 确认（部署目录实测为 `/opt/ghcp-pool`，`.env.pool` 在 VM 上落地为 `.env`）。
+`<PUBLIC_HOST>` 取值：部署时写进 `.env` 的 `PUBLIC_HOST`，形如 `<公网IP>.nip.io`（VM 公网 IP + `.nip.io`），或客户自有域名。可以在 VM 上 `grep PUBLIC_HOST /opt/ghcp-pool/.env` 确认（部署目录实测为 `/opt/ghcp-pool`，`.env` 由仓库里的 `.env.example` 复制而来）。
 
-> **中国区注意**：如果用了代理软件，域名会被解析成假 IP（Fake-IP，如 `6.6.4.243`）。**这是正常的、也是必需的**，流量要走隧道。**不要改 hosts 文件**强行解析到真实 IP，那样反而连不上。浏览器打不开时，先怀疑 NSG 被订阅策略清空了，而不是 DNS。
+> **注意**：如果本机的代理软件会改写 DNS（例如 Fake-IP 模式），浏览器解析到的可能不是网关的真实 IP。先在 VM 上用 curl 确认服务端正常，再用 `deploy/pool-bridge.mjs` 直连公网 IP 排查（仅调试用）：`PUBLIC_IP=<公网IP> node deploy/pool-bridge.mjs`（用自有域名时再加 `PUBLIC_HOST=<你的域名>`），然后浏览器打开 `http://127.0.0.1:18090`。
 
 ### 2.2 你会看到两种界面之一
 
@@ -150,7 +150,7 @@ curl -s https://console.<PUBLIC_HOST>/api/console/setup
 | 现象 | 怎么办 |
 |---|---|
 | 连接超时 / 无响应 | 按顺序查：网卡 NSG → **子网 NSG**（最容易漏的一层）→ VM 电源状态 → 容器是否在跑。两层 NSG 是独立的，缺一不可 |
-| 证书错误 | Caddy 还没签发完，等 1–2 分钟重试；一直不行看 `docker compose logs caddy` |
+| 证书错误 | Caddy 还没签发完，等 1–2 分钟重试；一直不行在 `/opt/ghcp-pool` 下看 `docker compose -f docker-compose.yml -f docker-compose.litellm.yml -f deploy/docker-compose.caddy.yml logs caddy` |
 | 返回 HTML 而不是 JSON | 你打到了别的服务，确认域名前缀是 `console.` 不是 `api.` |
 | 返回 502 | Caddy 通了但 console 容器没起来，`docker compose ps` / `docker compose logs console` |
 
@@ -249,7 +249,7 @@ docker compose exec console rm -f /data/admins.json
 
 **干什么**：管理本地 SSO 用户，以及（在完整企业环境下）把它们同步成 GitHub EMU 托管用户、分配 Copilot 席位。
 
-> ⚠️ **本部署下的限制（重要）**：账号池环境用的是「导入已有 OAuth token」模式，`.env.pool` 里的 `SCIM_BASE_URL` / `SCIM_TOKEN`（值就是 `not-used-in-import-mode`）/ `ENTERPRISE_SLUG` 只是为了让容器能启动，**不是可用的企业配置**。因此这一页上所有跟 GitHub 打交道的按钮（Sync GH login / Assign seat / Remove seat / Suspend / Delete GH login / Import from GH）在本环境**大概率直接报错**。你真正会用到的只有：**Create user**、**Import CSV**、**Batch create**、**Edit**。
+> ⚠️ **本部署下的限制（重要）**：账号池环境用的是「导入已有 OAuth token」模式，`.env` 里的 `SCIM_BASE_URL` / `SCIM_TOKEN` / `ENTERPRISE_SLUG` 只是为了让容器能启动，**不是可用的企业配置**。因此这一页上所有跟 GitHub 打交道的按钮（Sync GH login / Assign seat / Remove seat / Suspend / Delete GH login / Import from GH）在本环境**大概率直接报错**。你真正会用到的只有：**Create user**、**Import CSV**、**Batch create**、**Edit**。
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -334,7 +334,7 @@ docker compose exec console rm -f /data/admins.json
 **必须知道的三条限制：**
 
 1. **没有时间范围筛选器。** 页面一次性拉最近 1000 条，三个筛选框（Identity / Model / Outcome）都是**前端在这 1000 条里过滤**，改筛选条件不会重新请求后端。要按时间段统计只能自己看 Requested 列，或走 [第 8 节](#8-界面上做不到必须走命令行的事)的命令行。
-2. **每个账号只保留最近 N 条。** 由 `REQUEST_STATS_PER_ACCOUNT_LIMIT` 控制，写入新记录时会顺手删掉超出的旧记录。**本环境 `.env.pool` 里设的是 200**（compose 默认值只有 2）。所以「上周的数据」很可能已经不存在了。
+2. **每个账号只保留最近 N 条。** 由 `REQUEST_STATS_PER_ACCOUNT_LIMIT` 控制，写入新记录时会顺手删掉超出的旧记录。**`.env.example` 里写的是 200，compose 不设时默认也是 200**（Proxy 代码自身的默认值是 2，只在不经 compose 直接跑 Proxy 时才用到）。所以「上周的数据」很可能已经不存在了。
 3. **表格里没有「池」这一列。** 后端返回的 JSON 里确实有 `poolId` 字段，但界面没有渲染它。要按池汇总，只能查库或调 API。
 
 ---
@@ -463,7 +463,7 @@ docker compose exec console rm -f /data/admins.json
 | 元素 | 含义 |
 |---|---|
 | 徽章 `Collection enabled` / `Collection disabled` | 采集开关（`PROXY_ERROR_DIAGNOSTICS_ENABLED`，默认 true）。disabled 时整页只有一条错误提示 `Proxy error diagnostics collection is disabled by configuration.` |
-| 徽章 `Sensitive data redacted` / **`Unredacted records`** | **本环境是 `Unredacted records`**（`PROXY_ERROR_DIAGNOSTICS_REDACT` 默认 false，且 `.env.pool` 里没设）。意味着记录里**可能包含 Copilot token、API key 等明文** |
+| 徽章 `Sensitive data redacted` / **`Unredacted records`** | 打码开关（`PROXY_ERROR_DIAGNOSTICS_REDACT`，compose 不设时为 `true`，`.env.example` 里也是 `true`）。打开时显示 `Sensitive data redacted`：请求头和响应头里名字含 password、token、cookie、secret、authorization 的头，以及 `x-api-key`、`api-key`、`apikey`，被打码；JSON 正文里名字含这五个词的字段被打码（名字只含 key 的字段，如 `api_key`，不打码）；提示词正文不打码，非 JSON 或被截断的正文不保存。显示 **`Unredacted records`** 说明它被设成了 `false`，记录里**可能包含 Copilot token、API key 等明文** |
 | 表格列 | Time、Identity、Route / model、Failure（`http` / `fetch` / `stream`）、Status、Body sizes、Actions |
 | **Identity 列** | ⚠️ 这里是**请求头里的 identity（池模式下就是池名）**，不是实际成员账号。Request Stats 页恰好相反。两页对照看时别搞混 |
 | **Refresh** | 重新拉当前页 |
@@ -514,7 +514,7 @@ docker compose exec console rm -f /data/admins.json
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**① 顶部说明卡片**里的说明文字中还有一句「某个账号被限流会自动冷却并切换，请求不中断」。**这句 UI 文案对「不中断」的说法偏乐观**：源码里当前这一次请求不会自动改用别的账号重发（故障转移用的 `exclude` 参数在 HTTP 请求路径上没有被使用），切换发生在**下一次请求**。详见 [5.3 的故障转移小节](#故障转移行为三种策略都一样)。
+**① 顶部说明卡片**里的说明文字中还有一句「某个账号被限流会自动冷却并切换，请求不中断」。**这句 UI 文案和源码的实际行为不符**：正式请求遇到上游 429 时，错误原样返回给客户端，这个成员不会因此冷却，这一次请求也不会自动改用别的账号重发（故障转移用的 `exclude` 参数在 HTTP 请求路径上没有被使用）；**下一次请求**按策略重新选成员。详见 [5.3 的故障转移小节](#故障转移行为三种策略都一样)。
 
 **「新建池」输入框**：输入的名字**就是客户端要用的 identity**，也就是 LiteLLM 虚拟 key 里 `metadata.trusted_user_id` 要填的值。
 
@@ -547,7 +547,7 @@ docker compose exec console rm -f /data/admins.json
 
 **同一时间只能展开一个池** —— 展开另一个池会自动收起当前的。
 
-**分子变成 0 就是事故**：池里全员冷却，请求会失败并返回 `PoolAllCoolingError`（带 `retryAfterSeconds`，取最早解冻的那个）。
+**分子变成 0 就是事故**：池里全员冷却，请求会失败，返回 502 `All members of pool "<池名>" are cooling down.`（`PoolAllCoolingError`）。响应里没有 `Retry-After` 头，也没有 `retryAfterSeconds`；要知道还要等多久，看成员表的「冷却至」。
 
 ### 5.3 展开后的四块
 
@@ -585,7 +585,7 @@ docker compose exec console rm -f /data/admins.json
 |---|---|---|---|---|
 | **会话绑定时长（秒）** | 1800（30 分钟） | 同一会话在此时间内固定用同一账号 | 改大=绑定更久，负载更不均；改小=更早重新分配 | ⚠️ **只在 `sticky-affinity` 策略下生效**。`least-loaded` 和 `round-robin` 根本不读也不写绑定记录，改这个数字对它们**完全没有影响** |
 | **冷却时长（秒）** | 300（5 分钟） | 账号遇到 429 后暂停多久 | 改大=更保守，可用成员减少的时间更长；改小=更快放回来，但可能立刻又撞限流 | 上游限流窗口明显比 5 分钟长时改大 |
-| **失败阈值** | 3 | 连续失败几次后进入冷却（429 立即冷却，不受此限） | 改小=更敏感，容易误伤；改大=更迟钝，坏账号会多接几次请求 | ⚠️ **429 / 402 不受这个值约束，一次就立刻冷却** |
+| **失败阈值** | 3 | 连续失败几次后进入冷却（429 立即冷却，不受此限） | 改小=更敏感，容易误伤；改大=更迟钝，坏账号会多接几次请求 | ⚠️ 只统计转发前模型预检的失败；预检遇到 **429 / 402 不受这个值约束，一次就立刻冷却**。正式请求返回的错误不计数，见下方「故障转移行为」 |
 | **选择策略** | `least-loaded`（最少使用） | 随当前**已保存**的策略变化（见下表「界面提示」列） | 见下表 | 见下表 |
 
 保存成功的 toast 分别是：`已更新会话时长` / `已更新冷却时长` / `已更新失败阈值` / `已更新选择策略`。
@@ -600,24 +600,23 @@ docker compose exec console rm -f /data/admins.json
 
 > 下拉框下面那行提示显示的是**已保存策略**的说明，不是你刚选中还没保存的（不过策略是选中即保存，所以正常情况下两者一致）。
 
-> 补充说明（避免读代码时被误导）：`src/proxy/src/pool/poolTypes.ts` 顶部的注释还停留在改造前的假设，把 `sticky-affinity` 写成默认、把 `least-loaded` 写成「仅用于对照测试」。**以 `POOL_DEFAULTS` 和界面为准：默认是 `least-loaded`**。注释没跟着缓存实测结论更新。
-
 **故障转移行为（三种策略都一样）：**
 
 | 事件 | 行为 |
 |---|---|
-| 上游返回 429 或 402 | **立刻**冷却该成员（`forceCooldown`），不用攒够失败次数 |
-| 其他错误 | 累计 `连续失败`，达到失败阈值才冷却 |
-| 一次成功 | `连续失败` 清零，状态回 `active`，`冷却至` 清空，`最近使用` 刷成当前时间 |
+| 转发前的模型预检遇到上游 429 或 402 | **立刻**冷却该成员（`forceCooldown`），不用攒够失败次数 |
+| 模型预检遇到其他错误 | 累计 `连续失败`，达到失败阈值才冷却 |
+| 预检通过、请求发到上游并拿到响应（不论状态码，包括 429） | 按「成功」记：`连续失败` 清零，状态回 `active`，`冷却至` 清空，`最近使用` 刷成当前时间。上游返回的错误原样交给客户端，不计入冷却 |
 | 冷却到期 | 自动视为可用，不需要人工干预（状态字段可能还写着 `cooling`，界面会显示蓝色 `冷却已到期`） |
-| 所有成员都在冷却 | 抛 `PoolAllCoolingError`，带 `retryAfterSeconds`（取最早解冻的那个） |
+| 所有成员都在冷却 | 返回 502（`PoolAllCoolingError`），响应里没有 `Retry-After` 头，也没有 `retryAfterSeconds` |
 
-> ⚠️ **两条源码判读（未实测，需现场确认），会影响你对界面的判断：**
+> ⚠️ **三条源码判读（未实测），会影响你对界面的判断：**
 >
-> 1. **这一次失败的请求不会自动改用别的账号重发。** 选择器支持传 `exclude` 做同请求内故障转移，但 HTTP 请求路径上没有使用它。客户端会拿到那次失败的响应，切换体现在**下一次请求**。
-> 2. **推理请求本身返回 429 时，成员不一定会进冷却。** 代码在拿到上游响应之后、把响应转发给客户端之前就调用了「成功」上报（清零连续失败 + 刷新最近使用），随后才按 HTTP 状态码记统计。真正会把成员打进冷却的是**模型能力校验阶段**（调 Copilot `/models`，结果有缓存）拿到的 429/402。
->    **实际观感**：Request Stats 里能看到一串 `failed / HTTP 429`，但 Account Pools 里那个成员的「连续失败」可能一直是 0、状态一直是「可用」。
+> 1. **这一次失败的请求不会自动改用别的账号重发。** 选择器支持传 `exclude` 做同请求内故障转移，但 HTTP 请求路径上没有使用它。客户端会拿到那次失败的响应，**下一次请求**按策略重新选成员。
+> 2. **推理请求本身返回 429 时，成员不会进冷却。** 代码在拿到上游响应之后、把响应转发给客户端之前就调用了「成功」上报（清零连续失败 + 刷新最近使用），不看状态码，随后才按 HTTP 状态码记统计。真正会把成员打进冷却的只有**模型能力校验阶段**（调 Copilot `/models`）拿到的 429/402；模型列表按成员缓存 1 小时，重新拉取失败时还会沿用 6 小时内的旧缓存，所以这一步很少出错。
+>    **实际观感**：Request Stats 里能看到一串 `failed / HTTP 429`，但 Account Pools 里那个成员的「连续失败」一直是 0、状态一直是「可用」。
 >    **这时怎么办**：不要干等冷却，直接把该成员 **移出**池（见 [7.2](#72-不会弹确认框点了立即生效的最危险的一类)），等限流窗口过去再加回来。
+> 3. **池模式下推理请求遇到上游 401，成员不会被标成 `expired`**（失效处理用的是池名，匹配不到成员）。这个账号在 Proxy Accounts 页可能仍显示 `valid`，要靠 Request Stats 里的 `HTTP 401` 发现，然后把它 **移出**池、重新导入 token。
 
 **选择算法的实测性质**（Rendezvous 哈希，即 `sticky-affinity` 下）：同 sessionKey 必定同账号；10000 会话 / 100 账号，分布变异系数 10.4%；移除 1 个账号只重映射 1.0% 的会话且不波及无关会话；权重 8:1:1 实测分配为 80.4% / 9.4% / 10.2%。（对应 `tests/selector-check.cjs`）
 
@@ -662,9 +661,9 @@ docker compose exec console rm -f /data/admins.json
 | **账号** | 成员的 identity，就是 Proxy Accounts 页的 Header identity | 按账号名排序 |
 | **状态** | 四种徽章，见下 | |
 | **权重** | 相对权重 | ⚠️ **界面上改不了**（只能通过 API），而且**只在 `sticky-affinity` 策略下生效**，默认策略下这一列纯属展示 |
-| **连续失败** | 连续失败计数 | 到达「失败阈值」就冷却；一次成功即清零。注意上面那条源码判读：纯推理 429 场景下这个数可能一直是 0 |
+| **连续失败** | 连续失败计数 | 到达「失败阈值」就冷却；一次成功即清零。注意上面那条源码判读：只有转发前的模型预检出错才计数，推理请求返回的 429 等错误不计入，那种场景下这个数一直是 0 |
 | **冷却至** | 冷却结束时间（浏览器本地时区），无冷却时显示 `—` | 到点自动可用，不用管 |
-| **最近使用** | **上一次成功**被记账的时间，从未用过显示 `从未` | ⚠️ `least-loaded` 策略**就是按这一列排序选人的**（选最早的）。失败不会刷新这一列 |
+| **最近使用** | **上一次被记为成功**的时间（请求发到上游并拿到响应就算，不看状态码），从未用过显示 `从未` | ⚠️ `least-loaded` 策略**就是按这一列排序选人的**（选最早的）。转发前就失败的请求（模型预检出错、503 `oauth_not_ready` 等）不会刷新这一列 |
 | **操作** | `解除冷却`（**仅当状态不是「可用」时出现**，即 `cooling`/`disabled` 都会出现，包括蓝色的「冷却已到期」）、`移出`（始终存在，红色） | 有请求进行中时两个按钮都会短暂变灰 |
 
 **状态徽章的四种取值：**
@@ -713,7 +712,7 @@ docker compose exec console rm -f /data/admins.json
 | 5 | **Proxy Accounts** 列表 | 关掉弹窗（必要时点 **Refresh list**） | 出现 `<账号名>` 一行，**Copilot OAuth 列是 `valid`** | 不是 valid → **先别加进池**。落到非 valid 成员的请求会直接 503 `oauth_not_ready`，而且这类失败**不会**被计入池的失败计数，在默认 `least-loaded` 下它会被反复优先选中 —— 等于把整个池搞坏 |
 | 6 | 左侧 **Account Pools** | 目标池右侧 **展开** | 展开出四块内容 | — |
 | 7 | 「添加成员账号」区 | 下拉框选中 `<账号名>` → **加入池** | toast `已把 <账号名> 加入 <池名>`；成员表新增一行（可用 / 权重 1 / 连续失败 0 / 冷却至 — / 最近使用 从未）；卡片头部可用数从 `N / N` 变成 `N+1 / N+1` | 下拉框里没有它 → 先点顶部**刷新**；还没有 → 按 [5.3 ②](#-添加成员账号--停用池) 的 6 条排查 |
-| 8 | 验证 | 让客户端发一次请求，然后回 **Account Pools** 点顶部**刷新** | 该成员的「最近使用」从 `从未` 变成一个时间 —— **默认 `least-loaded` 策略下，「从未」排在最前面，新成员会被下一次请求优先选中** | 刷新后仍是 `从未` →（a）确认客户端用的虚拟 key 的 `trusted_user_id` 就是这个池名；（b）去 **Request Stats** 看这次请求的 Identity 是谁、Outcome 是不是 success（**只有成功才会刷新「最近使用」**）；（c）如果策略是 `sticky-affinity`，老会话会继续复用已有绑定，换个新会话再试 |
+| 8 | 验证 | 让客户端发一次请求，然后回 **Account Pools** 点顶部**刷新** | 该成员的「最近使用」从 `从未` 变成一个时间 —— **默认 `least-loaded` 策略下，「从未」排在最前面，新成员会被下一次请求优先选中** | 刷新后仍是 `从未` →（a）确认客户端用的虚拟 key 的 `trusted_user_id` 就是这个池名；（b）去 **Request Stats** 看这次请求的 Identity 是谁、Outcome 和 Failure 是什么（**请求要真正发到上游并拿到响应才会刷新「最近使用」**，转发前就失败的不刷新）；（c）如果策略是 `sticky-affinity`，老会话会继续复用已有绑定，换个新会话再试 |
 
 **不需要做的事**：不用重启任何容器，不用改 LiteLLM 配置，不用给客户端换 key。池的成员变化对客户端完全透明。
 
@@ -729,10 +728,10 @@ docker compose exec console rm -f /data/admins.json
 |---|---|---|
 | 某成员 `冷却中`，「冷却至」在几分钟内，其他成员 `可用` | 正常的自动故障转移 | **什么都不做。** 到点自动恢复。注意：触发冷却的那一次请求本身是失败返回给客户端的，切换从下一次请求开始生效 |
 | 某成员 `冷却已到期`（蓝色） | 已经可以用了，只是状态字段还没刷新 | **什么都不做。** 也不要点「解除冷却」（会白白把它的「最近使用」刷到当前，反而更晚被选中） |
-| 卡片头部显示 `可用 0 / N` | **全员冷却，正在出事**。客户端会收到带 `retryAfterSeconds` 的错误 | ① 看「冷却至」里最早的那个时间，判断还要等多久；② 如果确认是误伤（见下一行），逐个「解除冷却」；③ 如果是真的额度打满，只能加账号（走 [6.1](#61-任务-a新接入一个-copilot-账号并加进池)）或等 |
-| Request Stats 里某账号一片 `failed / HTTP 429`，但成员表里它的「连续失败」还是 0、状态还是「可用」 | 见 [5.3 的源码判读](#故障转移行为三种策略都一样)：推理响应的 429 可能不会计入池的失败 | 别等冷却。直接把该成员 **移出** 池（先确认「可用 X / Y」里 X ≥ 2，别把最后一个可用成员摘了），限流窗口过去后再加回来 |
+| 卡片头部显示 `可用 0 / N` | **全员冷却，正在出事**。客户端会收到 502 `All members of pool "<池名>" are cooling down.`（不带 `Retry-After`） | ① 看「冷却至」里最早的那个时间，判断还要等多久；② 如果确认是误伤（见下一行），逐个「解除冷却」；③ 如果是真的额度打满，只能加账号（走 [6.1](#61-任务-a新接入一个-copilot-账号并加进池)）或等 |
+| Request Stats 里某账号一片 `failed / HTTP 429`，但成员表里它的「连续失败」还是 0、状态还是「可用」 | 见 [5.3 的源码判读](#故障转移行为三种策略都一样)：推理响应的 429 不计入池的失败，也不触发冷却 | 别等冷却。直接把该成员 **移出** 池（先确认「可用 X / Y」里 X ≥ 2，别把最后一个可用成员摘了），限流窗口过去后再加回来 |
 | 某成员反复冷却，但 Request Stats 里它的 Failure 不是 429，而是 5xx / 网络错误 | 可能是被偶发错误攒到失败阈值误伤的 | 点该行 **解除冷却**（记住 [5.3 ③](#-成员表格) 的三个副作用）；如果反复发生，考虑把「失败阈值」调大 |
-| 某成员在 Proxy Accounts 页的 Copilot OAuth **不是 `valid`** | token 坏了，不是限流。这类请求返回 503 `oauth_not_ready`，且**不计入池的失败计数**，在 `least-loaded` 下会被反复优先选中 | **不要解除冷却。** 正确做法：把它从池里 **移出** → 用别的账号顶上 → 再单独修这个账号（重新导入 token；或 **Reauthorize Copilot**，但那条链路在本环境**未验证**） |
+| 某成员在 Proxy Accounts 页的 Copilot OAuth **不是 `valid`** | token 坏了，不是限流。这类请求返回 503 `oauth_not_ready`，且**不计入池的失败计数**，在 `least-loaded` 下会被反复优先选中 | **不要解除冷却。** 正确做法：把它从池里 **移出**（界面上没有「停用成员」按钮；想保留在池里就按 [第 8 节](#8-界面上做不到必须走命令行的事) 调 `POST /api/pools/<池名>/members`，body 带 `"identity":"<账号名>","state":"disabled"` 把它停用）→ 用别的账号顶上 → 再单独修这个账号（重新导入 token；或 **Reauthorize Copilot**，但那条链路在本环境**未验证**） |
 | 整个池都不该再接流量（比如客户要求立刻停某租户） | — | ⚠️ **不要点「停用池」**，那不是「拒绝服务」，见 [7.3](#73-停用池的连锁反应)。正确做法是在 **LiteLLM 侧禁用/删除对应的虚拟 key** |
 
 **排查时要区分两层**：成员表的状态是**池层面**的判断；账号本身是否健康看 **Proxy Accounts** 页的 Copilot OAuth 列。两者不是一回事：token 有效的账号也可能因为限流被冷却，token 失效的账号在被请求前状态可能还是「可用」。
@@ -744,7 +743,7 @@ docker compose exec console rm -f /data/admins.json
 **先接受三个限制**（否则会白找）：
 
 1. Request Stats 页**没有时间范围选择器**，一次拉最近 1000 条，三个筛选框都是前端过滤。
-2. **每个账号只保留最近 200 条**（本环境 `REQUEST_STATS_PER_ACCOUNT_LIMIT=200`），更早的在写入新记录时已被删除。
+2. **每个账号只保留最近 200 条**（`REQUEST_STATS_PER_ACCOUNT_LIMIT` 默认 200），更早的在写入新记录时已被删除。
 3. **表格里没有池这一列**，Identity 列是**实际成员账号**。要按池汇总必须走 API。
 
 **界面上能做的：**
@@ -755,7 +754,7 @@ docker compose exec console rm -f /data/admins.json
 | 某个账号用了多少 | **Request Stats** → Identity 框输入 `<账号名>` → 表格自动过滤 → 看 Total 列。或者 **Proxy Accounts** → 勾中该账号 → **Details** → 弹窗下半部分是它**最近 20 条** |
 | 某段时间 | **Request Stats** → 看 **Requested** 列自己圈范围。数据量大时用命令行（见下） |
 | 只看失败 | **Request Stats** → Outcome 下拉选 **Failed** → 看 **Failure** 列（鼠标停上去看全文） |
-| 失败的详细原因 | **Error Diagnostics** → 按 Time 找到对应记录（注意这一页 Identity 列是**池名**）→ **Details** 看预览 → 要完整内容点 **Download**。⚠️ 本环境记录**未脱敏** |
+| 失败的详细原因 | **Error Diagnostics** → 按 Time 找到对应记录（注意这一页 Identity 列是**池名**）→ **Details** 看预览 → 要完整内容点 **Download**。⚠️ 记录里的提示词正文**不打码** |
 | 缓存命中效果 | **Request Stats** → 看 `Cache input`（命中读取）和 `Cache write`（写入）两列 |
 | 某个池整体用了多少 | ❌ 界面做不到，见下 |
 | 花了多少钱 | ❌ Console 里没有。去 LiteLLM 看虚拟 key 的 spend |
@@ -769,9 +768,9 @@ ssh -i <SSH 私钥路径> azureuser@<VM 公网 IP> \
 
 | 占位符 | 怎么取值 |
 |---|---|
-| `<SSH 私钥路径>` | 部署时生成的私钥，仓库里是 `pool_vm_key`（在仓库根目录） |
+| `<SSH 私钥路径>` | 部署时生成的 SSH 私钥，如 `~/.ssh/<你的私钥>` |
 | `<VM 公网 IP>` | Azure 门户里 VM 的公网 IP，也就是 `<PUBLIC_HOST>` 去掉 `.nip.io` 的部分 |
-| `<INTERNAL_API_TOKEN>` | VM 上 `/opt/ghcp-pool/.env`（本地对应 `.env.pool`）里的 `INTERNAL_API_TOKEN` |
+| `<INTERNAL_API_TOKEN>` | VM 上 `/opt/ghcp-pool/.env` 里的 `INTERNAL_API_TOKEN` |
 | `<PROXY_PORT>` | 同一个文件里的 `PROXY_PORT`（本环境是 3000） |
 
 期望输出：`stats.json` 是一个 **JSON 数组**（不是对象），每个元素含 `identity`、`poolId`、`requestedAt`、`path`、`model`、`success`、`failureReason`、`inputTokens`、`outputTokens`、`cacheInputTokens`、`cacheWriteTokens` 等字段。
@@ -876,7 +875,7 @@ jq 'group_by(.poolId // "无池") | map({池: (.[0].poolId // "无池"), 请求�
 | **重置忘记的管理员密码** | 无入口 | 见 [2.7](#27-忘记管理员密码)（**未实测**） |
 | **看虚拟 key 的消费** | Console 不连 LiteLLM | 去 LiteLLM 侧查 |
 
-**通用调用形式**（在 VM 上执行，或用 `ssh -i <SSH 私钥路径> azureuser@<VM 公网 IP> '<命令>'` 包起来）。`/api/*` 这组接口**只校验 `X-Internal-Token`**，不需要 `x-api-key`（`x-api-key` 是给推理接口用的；实测脚本里两个头都带过，多带一个无害）：
+**通用调用形式**（在 VM 上执行，或用 `ssh -i <SSH 私钥路径> azureuser@<VM 公网 IP> '<命令>'` 包起来）。`/api/*` 这组接口**只校验 `X-Internal-Token`**，不需要 `x-api-key`（`x-api-key` 是给推理接口用的，多带一个也无害）：
 
 ```bash
 curl -s -H "X-Internal-Token: <INTERNAL_API_TOKEN>" \
@@ -938,8 +937,6 @@ curl -s -X POST \
 
 期望：返回 `{"batchId":...,"summary":{"total":1,"success":1,"failed":0},"rows":[...]}`。
 
-> ⚠️ 仓库里的 `provision.sh` / `provision-pool.sh` 里写的导入路径与源码路由**不一致**（脚本用的是 `/api/accounts/import-copilot-oauth-tokens`，源码里注册的是 `/api/accounts/copilot-oauth-token/import`）。**以实际返回为准**：拿到 404 就换成上面这个路径。这一点**需现场确认**，也建议顺手把脚本改掉。
-
 > Windows 本地执行时注意：PowerShell 里内联 JSON 要用**单引号**包裹，用双引号加 `\"` 转义会被吃掉；编辑上传到 Linux 的脚本注意 CRLF。
 
 ---
@@ -948,7 +945,7 @@ curl -s -X POST \
 
 | 你看到的 | 在哪 | 含义 / 怎么办 |
 |---|---|---|
-| 页面整个打不开、转圈 | 浏览器 | 按顺序查：网卡 NSG → **子网 NSG** → VM 电源 → 容器状态。**子网 NSG 这层最容易漏**（订阅策略会新建一个零规则的子网 NSG 挂到 VNet 上，而且新建资源天生没有 `SecurityControl=Ignore` 标签，打标签挡不住这种） |
+| 页面整个打不开、转圈 | 浏览器 | 按顺序查：网卡 NSG → **子网 NSG** → VM 电源 → 容器状态。**子网 NSG 这层最容易漏**，两层 NSG 都要放行。有些订阅挂了治理策略（Azure Policy），可能会改动或新建 NSG、关停虚拟机。部署前向订阅管理员确认；需要时按对方流程为目标资源组申请策略豁免（Policy Exemption） |
 | 页面停在 `Loading console...` | 登录前 | Console 容器起来了但 `/api/console/setup` 没响应；如果上方还有红色错误条，那就是具体错误消息。看 `docker compose logs console` |
 | 顶部红条 `username and password are required.` | Initialize / Login | 用户名或密码框是空的 |
 | 顶部红条 `Console is already initialized.` | Initialize | 你和别人同时在初始化，对方先成功了。**立刻确认是谁做的** |
@@ -963,12 +960,12 @@ curl -s -X POST \
 | 加成员报 `account_not_found` | Account Pools | 该账号还没导入（或大小写不一致） |
 | 加成员报 `member_cannot_be_pool` | Account Pools | 你想把池自己加成成员 |
 | 卡片显示 `可用 0 / N` | Account Pools | 全员冷却。按 [6.2](#62-任务-b某个账号被限流了怎么处理) 处置 |
-| 客户端收到带 `retryAfterSeconds` 的错误 | 客户端 | 就是上面这条（`PoolAllCoolingError`） |
+| 客户端收到 502 `All members of pool "..." are cooling down.` | 客户端 | 就是上面这条（`PoolAllCoolingError`），响应里不带 `Retry-After` |
 | 客户端 503 `oauth_not_ready` | 客户端 | 请求落到了一个 token 不是 `valid` 的成员。去 Proxy Accounts 查该账号，把它**移出**池 |
 | 客户端一直收到 202 `account_initializing` / 请求悬停 | 客户端 | 检查对应的池是不是被「停用」了，或者虚拟 key 里的 `trusted_user_id` 拼错成了一个不存在的名字，见 [7.3](#73-停用池的连锁反应) |
 | 客户端 401 | 客户端 | 没带 key。LiteLLM 强制要虚拟 key |
 | 客户端 403 | 客户端 | 用 master key 直接推理会被 hook 拒（实测行为，符合预期）。必须用虚拟 key |
-| Request Stats 里一片 `HTTP 429` | Request Stats | 上游限流。注意成员的「连续失败」可能仍是 0，见 [5.3 的源码判读](#故障转移行为三种策略都一样) |
+| Request Stats 里一片 `HTTP 429` | Request Stats | 上游限流。推理请求的 429 不计入池的失败，成员的「连续失败」仍是 0、也不会冷却，见 [5.3 的源码判读](#故障转移行为三种策略都一样) |
 | 请求返回 `stop_reason=refusal`、`category=reasoning_extraction` | 测试脚本 | Anthropic 误判合成文本。**重复段落、`Rule N: ... cite internal reference document REF-XXXX` 这类模板文本会触发**。写测试用例要用内容各异的自然文本 |
 | Settings 保存报 `... changed in another session. The latest values were reloaded.` | Settings | 别人先改了，页面已自动重载最新值，**你的输入被覆盖了**，重填再存 |
 | 缓存一直不命中 | Request Stats | 客户端必须显式带 `cache_control: {"type":"ephemeral"}`，且内容要超过约 1024 token。Claude Code 自带这个字段 |

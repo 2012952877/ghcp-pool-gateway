@@ -1,19 +1,22 @@
 # Caddy 边缘层：自动 TLS（Let's Encrypt / ZeroSSL）+ 按域名分流
 #
-# 用法：
-#   docker compose -f docker-compose.yml -f docker-compose.litellm.yml -f docker-compose.caddy.yml up -d
+# 用法（在仓库根目录执行）：
+#   docker compose -f docker-compose.yml -f docker-compose.litellm.yml -f deploy/docker-compose.caddy.yml up -d
+#
+# 多个 -f 叠加时，相对路径按第一个 -f 文件（仓库根目录的 docker-compose.yml）所在目录解析，
+# 所以下面挂载 Caddyfile 写的是 ./deploy/Caddyfile.pool，而不是 ./Caddyfile.pool。
 services:
   caddy:
     image: caddy:2.10.2-alpine
     restart: unless-stopped
     environment:
-      # 形如 20.78.139.35.nip.io 或客户自己的域名
+      # 形如 <公网IP>.nip.io 或你自己的域名
       PUBLIC_HOST: ${PUBLIC_HOST:?set PUBLIC_HOST}
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile.pool:/etc/caddy/Caddyfile:ro
+      - ./deploy/Caddyfile.pool:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on:

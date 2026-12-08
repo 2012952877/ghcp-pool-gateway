@@ -44,7 +44,7 @@ Client / SDK / Internal App
 | 6 | 把首个管理员同步到 GitHub EMU | [8](#8-同步首个管理员到-github-enterprise) | Console | `emuStatus` 成功、`ghLogin` 已写入（seat 阶段失败属预期） |
 | 7 | 用新 EMU 管理员创建管理 PAT，写入 `GITHUB_COPILOT_SEAT_PAT` 并重启 SSO | [9](#9-创建-github-管理-pat) | GitHub + `.env` | SSO 重启后 seat/AI Credits 接口可用 |
 | 8 | 配置 Billing、激活 Enterprise、开通并配置 Copilot、分配 seat | [10](#10-配置-billing-与开通-copilot) | GitHub | 测试用户 `copilotSeatStatus` 为 `assigned` |
-| 9 | 完整部署与健康检查 | [11](#11-完整部署与健康检查) | 服务器 | `npm run validate:health` 通过 |
+| 9 | 完整部署与健康检查 | [11](#11-完整部署与健康检查) | 服务器 | `npm run validate:health` 中 proxy、sso、login、console 四项通过 |
 | 10 | 通过 Console 验证账号、登录任务与请求统计 | [12](#12-ghcp-api-console-页面使用说明) | Console | Proxy OAuth 状态 `valid`、Login task `success` |
 | 11 | 最终用户调用 API 验证链路 | [13](#13-最终用户如何调用-api) | 客户端 | `/v1/models` 与 `/v1/messages` 正常返回 |
 
@@ -67,7 +67,7 @@ GitHub Enterprise Managed Users(EMU) 是由企业统一管理的 GitHub 用户�
 | Enterprise slug | Enterprise 的 URL 标识。例如 slug 为 `acme` 时，Enterprise URL 中会出现 `/enterprises/acme`。 |
 | shortcode | EMU 登录名后缀。例如 shortcode 为 `open`，本地 SSO 用户 `alice` 在 GitHub 侧登录名通常是 `alice_open`。 |
 
-创建完成后，GitHub 会先生成一个初始超级管理员，格式通常是 `admin_<shortcode>`。后续建议通过本项目创建并同步一个新的管理员 EMU 用户，用它承担日常管理工作。
+创建完成后，GitHub 会先生成一个初始超级管理员，格式通常是 `<shortcode>_admin`。后续建议通过本项目创建并同步一个新的管理员 EMU 用户，用它承担日常管理工作。
 
 ### 2.2 SAML SSO 与 SCIM
 
@@ -111,7 +111,7 @@ SAML SSO 解决“用户如何登录 GitHub Enterprise”的问题；SCIM 解决
 | 管理邮箱 | 用于接收初始超级管理员密码重置邮件，必须是真实可访问邮箱。 |
 | Copilot 开通 | Enterprise 需要能开通 GitHub Copilot；必要时可提交 GitHub Support 工单。 |
 | Billing | 可填写 GitHub Enterprise billing 信息，并可关联 Azure Subscription 或其他账单方式。 |
-| 网络 | 执行 SAML 登录的浏览器必须能访问 `sso`；可选择公网地址，或让服务器端 Login 浏览器通过 Docker 内网访问。服务器还需能访问 GitHub、SCIM 和 Copilot API。 |
+| 网络 | 执行 SAML 登录的浏览器必须能访问 `sso`；可选择公网地址，或让服务器端 Login 浏览器通过 Docker 内网访问。在 GitHub 上配置和测试 SAML 时，执行登录的是管理员自己的浏览器，这段时间它也必须能访问 `sso`。服务器还需能访问 GitHub、SCIM 和 Copilot API。 |
 | 证书 | 准备 SAML IdP 证书和私钥；开发验证可用 `scripts/gen-certs.sh` 生成。 |
 | 运行环境 | Docker / Docker Compose；本地开发还需要 Node.js 22 和 npm。 |
 
@@ -135,7 +135,7 @@ Enterprise、Billing、管理员身份和 EMU 用户资料会影响企业验证�
 | --- | --- | --- |
 | `ENTERPRISE_SLUG` | `acme` | GitHub Enterprise slug。不是贴enterprise的地址，是一个字符串。 |
 | `ENTERPRISE_SHORTCODE` | `open` | EMU 登录名后缀。 |
-| `SSO_PUBLIC_BASE_URL` | `https://sso.example.com` 或 `http://sso:7001` | SAML IdP 基础地址；根据 SSO 是否对公网开放选择。 |
+| `SSO_PUBLIC_BASE_URL` | `https://sso.example.com` 或 `http://sso:7001` | SAML IdP 基础地址；根据 SSO 是否对公网开放选择。选 `http://sso:7001` 时，配置和测试 SAML 期间管理员自己的浏览器仍要能访问到它，见 6.1.1 节。 |
 | `SCIM_BASE_URL` | `https://api.github.com/scim/v2/enterprises/acme` | GitHub Enterprise SCIM API 地址。 |
 | `SP_ENTITY_ID` | `https://github.com/enterprises/acme` | GitHub Enterprise SAML SP entity ID。 |
 | `SP_ACS_URL` | `https://github.com/enterprises/acme/saml/consume` | GitHub Enterprise SAML ACS 地址。 |
@@ -175,7 +175,7 @@ Enterprise 类型选择 **Enterprise with managed users**。Identity Provider �
 
 - slug 创建后会用于 Enterprise URL，也会出现在 `ENTERPRISE_SLUG`、`SCIM_BASE_URL`、`SP_ENTITY_ID`、`SP_ACS_URL` 中。
 - shortcode 会影响所有 EMU 用户的 GitHub 登录名。例如本地 SSO 用户 `alice` 可能需要用 `alice_<shortcode>` 登录 GitHub。
-- 初始超级管理员通常是 `admin_<shortcode>`。
+- 初始超级管理员通常是 `<shortcode>_admin`。
 - 管理员邮箱务必使用企业自有域名的公司邮箱，不要使用 Gmail、Outlook 等免费公共邮箱；同时确认该邮箱有明确的长期负责人和恢复流程。
 
 ### 4.4 通过邮件设置初始超级管理员密码
@@ -184,7 +184,7 @@ Enterprise 类型选择 **Enterprise with managed users**。Identity Provider �
 
 <img src="images/01.3.check-admin-email.png" alt="查看管理员邮箱" width="580">
 
-设置密码后，使用 `admin_<shortcode>` 登录 GitHub Enterprise 管理页面。
+设置密码后，使用 `<shortcode>_admin` 登录 GitHub Enterprise 管理页面。
 
 <img src="images/01.4.login-to-gh-ent.png" alt="登录 Enterprise 管理页面" width="893">
 
@@ -236,6 +236,7 @@ cp .env.example .env
 | `SCIM_BASE_URL` | `https://api.github.com/scim/v2/enterprises/<enterprise-slug>`。 |
 | `SCIM_TOKEN` | 第 5 节生成的 SCIM token。 |
 | `GITHUB_COPILOT_SEAT_PAT` | 第 9 节创建的 GitHub 管理 PAT；此时还没有可以先留空，创建后再补。 |
+| `SSO_DEFAULT_USER_PASSWORD` | 新建 SSO 用户没有显式提供密码时的初始密码。模板里是占位符 `<随机16字节>`，要换成随机值；不设时初始密码等于用户名。 |
 | `LOGIN_SSO_URL` | Login 容器内 Playwright 能访问的完整 SSO 登录页。Compose 内部使用 `http://sso:7001/login`；不要使用 `127.0.0.1` 或 `localhost`，它们指向 Login 容器自身。跨网络部署时使用从 Login 节点可访问的完整 `/login` URL。 |
 | `STORAGE_DRIVER` | Proxy 数据库类型：`sqlite`（默认，单实例）或 `mysql`（多实例共享）。初次部署保持默认即可，两种模式的完整说明见 [6.1.2 节](#612-选择-proxy-数据库类型sqlite-或-mysql)。 |
 
@@ -273,7 +274,7 @@ sequenceDiagram
     G-->>B: 登录成功，继续 GitHub 授权流程
 ```
 
-关键点是：访问 Sign on URL 和提交 `SAMLResponse` 的都是执行登录的浏览器，GitHub 负责发起跳转并验证 SAML 响应。因此，当登录完全由 Login 容器执行时，SSO 地址只需对 Login 容器可达；如果用户自己的浏览器也要直接登录 GitHub，该地址就必须能被用户浏览器访问。
+关键点是：访问 Sign on URL 和提交 `SAMLResponse` 的都是执行登录的浏览器，GitHub 负责发起跳转并验证 SAML 响应。因此，当登录完全由 Login 容器执行时，SSO 地址只需对 Login 容器可达；如果用户自己的浏览器也要直接登录 GitHub，该地址就必须能被用户浏览器访问。在 GitHub 上配置和测试 SAML、以及管理员用同步出来的 EMU 账号登录 GitHub 时，都属于后一种情况。
 
 本项目默认由 Login 容器中的 Playwright 完成登录，因此可以选择公网模式或仅 Docker 内网模式。无论选择哪种模式，`SSO_PUBLIC_BASE_URL`、`LOGIN_SSO_URL` 和 GitHub SAML 配置中的地址必须使用同一个 base URL。
 
@@ -295,14 +296,14 @@ Sign on URL: https://sso.example.com/sso
 Issuer:      https://sso.example.com/metadata
 ```
 
-如果只用于受控环境测试，并明确要把宿主机 7001 直接开放到公网，可保留 `docker-compose.yml` 中现有映射：
+如果只用于受控环境测试，并明确要把宿主机 7001 直接开放到公网，需要把 `docker-compose.yml` 中 `sso` 服务的映射改为：
 
 ```yaml
 ports:
-  - "${SSO_PORT:-7001}:7001"
+  - "0.0.0.0:${SSO_PORT:-7001}:7001"
 ```
 
-此映射默认监听宿主机所有网络接口，还必须在云安全组或防火墙中允许 TCP 7001。直接使用该端口时，三个地址应分别为 `http://<服务器公网地址>:7001`、`http://<服务器公网地址>:7001/login`、`http://<服务器公网地址>:7001/sso`；该 HTTP 方式不建议用于生产环境。
+仓库里的现有映射是 `"${BIND_ADDR:-127.0.0.1}:${SSO_PORT:-7001}:7001"`，默认只绑宿主机回环地址，外部访问不到；`BIND_ADDR` 是所有内部端口共用的，不要为开放 7001 去改它，否则 3000、7003、7004 等内部端口会一起开放。改后的映射监听宿主机所有网络接口，还必须在云安全组或防火墙中允许 TCP 7001。直接使用该端口时，三个地址应分别为 `http://<服务器公网地址>:7001`、`http://<服务器公网地址>:7001/login`、`http://<服务器公网地址>:7001/sso`；该 HTTP 方式不建议用于生产环境。
 
 #### 模式二：SSO 不对公网开放（建议生产环境使用）
 
@@ -320,13 +321,13 @@ Sign on URL: http://sso:7001/sso
 Issuer:      http://sso:7001/metadata
 ```
 
-这里的 `sso` 是 Compose 服务名，只能由同一 Docker 网络中的容器解析。虽然地址保存在 GitHub 配置中，实际访问它的是 Login 容器中的 Playwright，因此 GitHub 公网和用户电脑不需要解析 `sso`。
+这里的 `sso` 是 Compose 服务名，只能由同一 Docker 网络中的容器解析。地址虽然保存在 GitHub 配置中，GitHub 公网并不需要解析 `sso`；日常自动登录时访问它的是 Login 容器中的 Playwright，在 Docker 网络里用 `http://sso:7001` 没有问题。但在 GitHub 上配置和测试 SAML 时，是管理员自己的浏览器去打开这个地址，这段时间它必须能访问到 SSO；之后管理员用同步出来的 EMU 账号在自己的浏览器里登录 GitHub 时（如第 8–10 节）也一样。
 
-要彻底取消宿主机端口暴露，请删除 `docker-compose.yml` 中 `sso` 服务的整个 `ports` 配置；容器仍可通过 `http://sso:7001` 访问。若需要从宿主机本地调试但不允许外部访问，可改为：
+要彻底取消宿主机端口暴露，请删除 `docker-compose.yml` 中 `sso` 服务的整个 `ports` 配置；容器仍可通过 `http://sso:7001` 访问。若需要从宿主机本地调试但不允许外部访问，保留现有映射即可，它默认只绑宿主机回环地址（`.env` 的 `BIND_ADDR` 默认 `127.0.0.1`）：
 
 ```yaml
 ports:
-  - "127.0.0.1:${SSO_PORT:-7001}:7001"
+  - "${BIND_ADDR:-127.0.0.1}:${SSO_PORT:-7001}:7001"
 ```
 
 此时宿主机通过 `http://127.0.0.1:7001` 访问，Login 容器仍使用 `http://sso:7001`。不要把 `LOGIN_SSO_URL` 配置为 `127.0.0.1` 或 `localhost`，因为它们在 Login 容器中指向 Login 容器自身。
@@ -345,10 +346,10 @@ ports:
 | `IDENTITY_HEADER` | `X-User-Identity` | Proxy 用于区分最终用户的 header 名。 |
 | `IDENTITY_HEADER_REQUIRED` | `true` | 建议保持 `true`；设为 `false` 且请求缺 header 时会使用共享的 `default` identity。 |
 | `CLAUDE_CODE_OPTIMIZED` | Compose 默认 `true`；代码默认 `false` | Proxy 的 Claude Code/Anthropic Messages 默认兼容模式；单个请求可用 `X-Claude-Code-Optimized` 覆盖。 |
-| `REQUEST_STATS_PER_ACCOUNT_LIMIT` | `2` | 每个 identity 保留的最近请求统计数，必须为正整数；代码、Compose fallback 和环境变量示例默认值一致。 |
+| `REQUEST_STATS_PER_ACCOUNT_LIMIT` | 模板和 Compose 默认 `200`；代码默认 `2` | 每个 identity 保留的最近请求统计数，必须为正整数；代码默认值只在不经 Compose 直接运行 Proxy 时用到。 |
 | `PROXY_ERROR_DIAGNOSTICS_ENABLED` | `true` | 是否保存 Copilot 上游 HTTP、网络和响应流失败现场。 |
 | `PROXY_ERROR_DIAGNOSTICS_DIR` | Compose 为 `/data/error-diagnostics` | 人类可读诊断日志目录；默认位于 `proxy-data` volume。 |
-| `PROXY_ERROR_DIAGNOSTICS_REDACT` | `false` | 是否脱敏敏感 headers 和 JSON 字段；默认不脱敏。 |
+| `PROXY_ERROR_DIAGNOSTICS_REDACT` | 模板和 Compose 默认 `true`；代码默认 `false` | 是否脱敏敏感 headers 和 JSON 字段；代码默认值只在不经 Compose 直接运行 Proxy 时用到，脱敏范围见 12.8 节。 |
 | `PROXY_ERROR_DIAGNOSTICS_MAX_FILE_MB` | `50` | 单个轮转文件目标上限 MB。 |
 | `PROXY_ERROR_DIAGNOSTICS_MAX_FILES` | `5` | 包含当前文件在内的最大文件数。 |
 | `PROXY_ERROR_DIAGNOSTICS_SHARED` | `false` | 多 Proxy 实例共用一个 RWX 诊断卷时设为 `true`。 |
@@ -370,10 +371,10 @@ ports:
 | `ENTERPRISE_SHORTCODE` | `octo` | 必须改成创建 EMU 时确定的 shortcode，不能无条件沿用示例值。 |
 | `GITHUB_API_BASE_URL` | `https://api.github.com` | SSO 调用 Copilot seat、AI Credits 等 GitHub API 的根地址。 |
 | `GITHUB_COPILOT_SEAT_PAT` | 默认空 | 为空时可先启动基础服务，但 seat 管理和 AI Credits 刷新不可用；写入后重启 SSO。 |
-| `SSO_DEFAULT_USER_PASSWORD` | 空 | 新建 SSO 用户未显式提供密码时使用；为空会退回使用 `ssoUser` 作为密码，只适合受控验证环境。生产环境应设置强值，或为真实用户配置独立密码。修改该变量不会更新现有用户的密码 hash，轮换时必须同步修改用户密码。 |
+| `SSO_DEFAULT_USER_PASSWORD` | 模板为 `<随机16字节>`，需换成随机值；Compose 不设时为空 | 新建 SSO 用户未显式提供密码时使用；为空会退回使用 `ssoUser` 作为密码，只适合受控验证环境。生产环境应设置强值，或为真实用户配置独立密码。修改该变量不会更新现有用户的密码 hash，轮换时必须同步修改用户密码。 |
 | `LOG_LEVEL` | `info` | 所有服务的结构化日志等级：`debug`、`info`、`warn`、`error`。 |
 
-`API_KEY`、`INTERNAL_API_TOKEN`、`SESSION_SECRET`、`SCIM_TOKEN`、PAT 和默认密码都属于敏感启动配置，不应放到 Console Settings、仓库、截图或普通日志中。错误诊断默认不脱敏，会有意保存这些请求现场；应通过 volume 权限、备份策略和 Console 管理员权限保护。
+`API_KEY`、`INTERNAL_API_TOKEN`、`SESSION_SECRET`、`SCIM_TOKEN`、PAT 和默认密码都属于敏感启动配置，不应放到 Console Settings、仓库、截图或普通日志中。错误诊断在 Compose 部署下默认脱敏（见 12.8 节），但 prompt 等请求内容仍会保存；关闭脱敏后会原样保存请求现场，包括 API Key 和 Copilot token。无论是否脱敏，诊断记录都应通过 volume 权限、备份策略和 Console 管理员权限保护。
 
 生产环境建议保持 `LOG_LEVEL=info`：这样能看到上游 4xx 的 `warn` 和 5xx/网络/流错误的 `error`。`debug` 只在短时间排障时启用；`LOG_LEVEL=error` 会隐藏上游 4xx，不建议常态使用。错误诊断落盘与 `LOG_LEVEL` 无关，即使使用 `info` 也会按 `PROXY_ERROR_DIAGNOSTICS_ENABLED` 保存完整现场。
 
@@ -622,7 +623,7 @@ GitHub 保存配置前通常会提供测试链接。点击测试链接后，如�
 
 如果测试失败，优先检查：
 
-- 执行登录的浏览器是否能解析并访问 `SSO_PUBLIC_BASE_URL`；内网模式下应从 Login 容器检查。
+- 执行登录的浏览器是否能解析并访问 `SSO_PUBLIC_BASE_URL`；这里点测试链接的是你自己的浏览器，内网模式也一样（见 6.1.1 节模式二）。
 - `Sign on URL` 是否以 `/sso` 结尾。
 - `Issuer` 是否以 `/metadata` 结尾。
 - Public certificate 是否完整复制了 `idp-cert.pem` 内容。
@@ -634,7 +635,7 @@ SAML 配置保存成功后，GitHub 会生成 recovery code。
 
 <img src="images/02.6.save-recovery-code-after-saml-config.png" alt="保存 recovery code" width="659">
 
-请按企业安全规范离线保存。后续使用初始超级管理员 `admin_<shortcode>` 登录时，可能需要消耗 recovery code。recovery code 不应进入仓库、截图、IM 工具或工单正文。
+请按企业安全规范离线保存。后续使用初始超级管理员 `<shortcode>_admin` 登录时，可能需要消耗 recovery code。recovery code 不应进入仓库、截图、IM 工具或工单正文。
 
 ### 7.5 启用 Open SCIM Configuration
 
@@ -662,7 +663,7 @@ SAML 配置保存成功后，GitHub 会生成 recovery code。
 - 该 GitHub login 可以通过 SAML SSO 登录 GitHub。
 - 登录后可以进入 Enterprise 管理页面并看到管理菜单。
 
-后续建议使用这个新同步的管理员账号进行 GitHub Enterprise 日常配置，而不是继续依赖初始 `admin_<shortcode>`。
+后续建议使用这个新同步的管理员账号进行 GitHub Enterprise 日常配置，而不是继续依赖初始 `<shortcode>_admin`。
 
 ## 9. 创建 GitHub 管理 PAT
 
@@ -741,7 +742,7 @@ npm run compose:up
 
 <img src="images/04.5.activate-enterprise.png" alt="激活 GitHub Enterprise" width="1446">
 
-**注意**：如果没有看到上图的激活按钮，则需要退出 设置管理员 shortcode_admin 账号，使用已经同步到 GitHub Enterprise 的管理员账号登录后才能看到激活按钮。
+**注意**：如果没有看到上图的激活按钮，则需要退出 设置管理员 `<shortcode>_admin` 账号，使用已经同步到 GitHub Enterprise 的管理员账号登录后才能看到激活按钮。
 
 #### 10.4.2 如果您跳过了SSO的设置步骤，则一定要在设置完账单信息后点击激活：
 
@@ -807,7 +808,7 @@ SSO_DEFAULT_USER_PASSWORD=<strong-bootstrap-password>
 LOGIN_SSO_URL=http://sso:7001/login
 ```
 
-上面的 `SSO_PUBLIC_BASE_URL` 和 `LOGIN_SSO_URL` 适用于不开放 7001 的默认 Compose 内网模式，GitHub Sign on URL 应填写 `http://sso:7001/sso`，Issuer 应填写 `http://sso:7001/metadata`。如果选择公网模式或 Login 单独部署在其他节点，应按照 6.1.1 节同时修改这四处地址。`STORAGE_DRIVER=sqlite` 是单实例部署的默认值；如果这套部署要跑多个 Proxy 实例，请改为 `mysql` 并按 6.1.2 节补齐 `MYSQL_URL` 与 TLS 参数。`SSO_DEFAULT_USER_PASSWORD` 用于自动创建用户后的首次登录，是多个自动创建用户共享的启动配置；应按高敏感凭据管理。若改为逐用户独立密码，自动流程无法从 hash 反推出密码，需要在 Proxy Accounts 中手动输入实际密码重新授权。
+上面的 `SSO_PUBLIC_BASE_URL` 和 `LOGIN_SSO_URL` 适用于不开放 7001 的默认 Compose 内网模式，GitHub Sign on URL 应填写 `http://sso:7001/sso`，Issuer 应填写 `http://sso:7001/metadata`。配置和测试 SAML 时是管理员自己的浏览器去打开 Sign on URL，这段时间它必须能访问到 SSO；之后 Login 服务在 Docker 网络里用 `http://sso:7001` 自动登录没有问题（见 6.1.1 节模式二）。如果选择公网模式或 Login 单独部署在其他节点，应按照 6.1.1 节同时修改这四处地址。`STORAGE_DRIVER=sqlite` 是单实例部署的默认值；如果这套部署要跑多个 Proxy 实例，请改为 `mysql` 并按 6.1.2 节补齐 `MYSQL_URL` 与 TLS 参数。`SSO_DEFAULT_USER_PASSWORD` 用于自动创建用户后的首次登录，是多个自动创建用户共享的启动配置；应按高敏感凭据管理。若改为逐用户独立密码，自动流程无法从 hash 反推出密码，需要在 Proxy Accounts 中手动输入实际密码重新授权。
 
 启动服务：
 
@@ -820,6 +821,8 @@ npm run compose:up
 ```bash
 npm run validate:health
 ```
+
+该命令运行 `scripts/validate-health.sh`，逐项检查 proxy 的 `/readyz`、sso/login/console 的 `/healthz`，以及 LiteLLM 的 `/health/liveliness`（4000 端口）；全部通过时打印「全部通过。」，否则打印失败项数和排查建议，退出码等于失败项数。本文只部署 proxy、sso、login、console，没有 LiteLLM，所以 litellm 一项失败（提示 `1 项失败`）是预期的，其余四项通过即可。
 
 也可以分别检查：
 
@@ -921,7 +924,7 @@ Request Stats 页面用于查看 proxy 接收的请求统计，包括路径、�
 
 <img src="images/05.3.token-view.png" alt="Request Stats 与 token 页面" width="1431">
 
-`REQUEST_STATS_PER_ACCOUNT_LIMIT` 的代码默认值、Compose fallback 和环境变量示例均为 `2`。记录保存在 Proxy 数据库（`sqlite` 模式为 `proxy.sqlite`，`mysql` 模式为共享 MySQL 的 `proxy_request_stats` 表），可根据排障窗口和磁盘容量调整；该限制按 identity 分别生效。排查模型不可用、路径不匹配或 Copilot OAuth token 失效时，优先查看这里。
+`REQUEST_STATS_PER_ACCOUNT_LIMIT` 在 `.env.example` 中为 `200`，Compose 不设时也默认 `200`；Proxy 代码自身的默认值 `2` 只在不经 Compose 直接运行 Proxy 时用到。记录保存在 Proxy 数据库（`sqlite` 模式为 `proxy.sqlite`，`mysql` 模式为共享 MySQL 的 `proxy_request_stats` 表），可根据排障窗口和磁盘容量调整；该限制按 identity 分别生效。排查模型不可用、路径不匹配或 Copilot OAuth token 失效时，优先查看这里。
 
 ### 12.5 Proxy Accounts
 
@@ -984,14 +987,20 @@ Error Diagnostics 页面用于排查 Copilot 上游错误。Proxy 在以下场�
 
 页面顶部会显示 Collection enabled/disabled 和 Redacted/Unredacted 状态，先确认采集与脱敏配置是否符合预期。控制台常规日志只输出摘要和 `diagnosticId`。页面列表按最新优先显示时间、identity、route/model、失败类型、状态码，以及入站、实际上游请求和上游响应的 body 大小；打开 Details 可直接阅读逐行 headers、格式化 JSON/text body、可复制 curl、客户端原始请求、Claude Code 兼容处理后实际发送的请求，以及上游响应/异常。页面预览为避免浏览器卡顿会限制长度，**Download** 下载完整 `.log`。**Clear all** 会删除所有轮转文件且不可恢复。
 
-默认 `PROXY_ERROR_DIAGNOSTICS_REDACT=false`，因此详情和下载可能包含：
+Compose 部署下 `PROXY_ERROR_DIAGNOSTICS_REDACT` 不设时默认为 `true`，`.env.example` 也写的是 `true`；Proxy 代码自身的默认值是 `false`，只在不经 Compose 直接运行 Proxy 时用到。脱敏开启时：
+
+- 名字含 `authorization`、`cookie`、`token`、`secret`、`password` 的 headers，以及 `x-api-key`、`api-key`、`apikey`，值替换为 `<redacted>`，客户端 API Key 和发往 Copilot 的 Authorization bearer 都在其中；
+- JSON body 中名字含 `password`、`token`、`cookie`、`secret`、`authorization` 的字段递归替换为 `<redacted>`；prompt、代码、工具参数和 tool result 不脱敏；
+- 无法安全解析的非 JSON、不完整或截断 body 不保存正文。
+
+设为 `false` 并重启 Proxy 后不再脱敏，详情和下载可能包含：
 
 - 客户端 API Key、identity header 和其他原始 headers；
 - 发往 Copilot 的 Authorization bearer；
 - 完整 prompt、代码、工具参数和 tool result；
 - 上游错误响应和异常 stack。
 
-如果环境不能通过其他方式保证文件和管理员访问安全，请设置 `PROXY_ERROR_DIAGNOSTICS_REDACT=true` 并重启 Proxy。脱敏开启后，敏感 headers 和 JSON key 会递归替换；无法安全解析的非 JSON、不完整或截断 body 不保存正文。该开关不影响常规 logger 自身的脱敏。
+如果环境不能通过其他方式保证文件和管理员访问安全，不要关闭脱敏；排障确实需要看原文时临时关闭，看完改回 `true`。该开关不影响常规 logger 自身的脱敏。
 
 ### 12.9 Diagnostics
 
@@ -1183,7 +1192,7 @@ curl http://localhost:3000/responses \
 
 | 问题 | 可能原因 | 排查方式 |
 | --- | --- | --- |
-| SAML 测试失败 | 登录浏览器无法访问 SSO；Issuer 错误；证书不匹配；ACS 配置不一致 | 检查 `SSO_PUBLIC_BASE_URL`、GitHub Sign on URL、Issuer、Public certificate、`SP_ENTITY_ID`、`SP_ACS_URL`；内网模式还需确认 Login 与 SSO 位于同一 Docker 网络。 |
+| SAML 测试失败 | 登录浏览器无法访问 SSO；Issuer 错误；证书不匹配；ACS 配置不一致 | 检查 `SSO_PUBLIC_BASE_URL`、GitHub Sign on URL、Issuer、Public certificate、`SP_ENTITY_ID`、`SP_ACS_URL`；内网模式下点测试的是管理员自己的浏览器，它也要能访问 SSO 地址，另外还需确认 Login 与 SSO 位于同一 Docker 网络。 |
 | SCIM 同步失败 | SCIM token 无效；Open SCIM Configuration 未启用；Enterprise slug 错误 | 检查 `SCIM_BASE_URL`、`SCIM_TOKEN`、GitHub SCIM 配置页面和 SSO Users 错误详情。 |
 | Copilot seat 分配失败 | PAT 为空或权限不足；Copilot 未开通；用户未同步到 EMU | 检查 `GITHUB_COPILOT_SEAT_PAT`、GitHub Copilot 开通状态、用户 `ghLogin` 和 seat 错误详情。 |
 | AI Credits 刷新失败 | PAT 没有 billing usage 权限；Enterprise billing 未激活 | 检查 PAT 权限、Billing 状态、AI Credits Usage 页面错误。 |
@@ -1205,9 +1214,9 @@ curl http://localhost:3000/responses \
 
 建议按以下顺序确认配置已经跑通：
 
-1. GitHub Enterprise EMU 创建完成，可以使用 `admin_<shortcode>` 登录。
+1. GitHub Enterprise EMU 创建完成，可以使用 `<shortcode>_admin` 登录。
 2. GitHub Enterprise 已生成 SCIM token，并写入 `.env`。
-3. `sso` 的 `/metadata` 和 `/sso` 可被执行登录的浏览器访问；内网模式下应由 Login 容器访问。
+3. `sso` 的 `/metadata` 和 `/sso` 可被执行登录的浏览器访问；内网模式下 Login 容器要能访问，配置和测试 SAML 时管理员自己的浏览器也要能访问。
 4. SAML SSO 测试成功，recovery code 已安全保存。
 5. Open SCIM Configuration 已启用。
 6. console 中首个 SSO 管理员已同步到 GitHub，且可用 `<ssoUser>_<shortcode>` 登录。
@@ -1217,7 +1226,7 @@ curl http://localhost:3000/responses \
 10. 如关联 Azure Subscription，请使用企业正式 Entra tenant 和已验证的自有域名，而不是免费/试用 tenant 域名。
 11. Copilot 已开通，管理员或测试用户使用各自独立账号和 seat，不要共享 token、登录态或访问权限。
 12. SSO Users 中测试用户的 Copilot seat 状态为 `assigned`。
-13. `npm run validate:health` 通过。
+13. `npm run validate:health` 中 proxy、sso、login、console 四项通过（本文不部署 LiteLLM，litellm 一项失败属预期）。
 14. `curl http://localhost:3000/readyz` 返回的 `storage` 字段与 `.env` 中的 `STORAGE_DRIVER` 一致；使用 MySQL 时该请求能连通数据库。
 15. Dashboard 无异常失败任务。
 16. Proxy Accounts 中测试 identity 的 Copilot OAuth 状态为 `valid`。
